@@ -296,19 +296,45 @@ function rasterDough(){
 }
 
 // 每次敲击是独立的噪声簇；壳厚决定音高和衰减。没有录音文件或自动播放。
-let ac,bus,noise,enabled=true,lastCrack=-10,lastRub=-10,lastDrop=-10,voices=0;
-function unlock(){if(!enabled)return;try{if(!ac){let AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;ac=new AC();bus=ac.createGain();bus.gain.value=.65;let comp=ac.createDynamicsCompressor();bus.connect(comp);comp.connect(ac.destination);noise=ac.createBuffer(1,Math.ceil(ac.sampleRate*.38),ac.sampleRate);let a=noise.getChannelData(0);for(let i=0;i<a.length;i++)a[i]=Math.random()*2-1}if(ac.state!=='running')ac.resume().catch(()=>{})}catch{enabled=false;$('#sound').setAttribute('aria-pressed','false')}}
+let ac,bus,texture,noise,enabled=true,lastCrack=-10,lastRub=-10,lastDrop=-10,voices=0;
+function unlock(){if(!enabled)return;try{if(!ac){let AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;ac=new AC();bus=ac.createGain();bus.gain.value=.65;let comp=ac.createDynamicsCompressor();bus.connect(comp);comp.connect(ac.destination);
+ // 单独处理触感声，削掉手机扬声器上闷响和过尖的高频，不改变节日铃声。
+ texture=ac.createBiquadFilter();texture.type='highpass';texture.frequency.value=560;texture.Q.value=.62;
+ const soft=ac.createBiquadFilter();soft.type='lowpass';soft.frequency.value=5150;soft.Q.value=.58;texture.connect(soft);soft.connect(bus);
+ noise=ac.createBuffer(1,Math.ceil(ac.sampleRate*.38),ac.sampleRate);let a=noise.getChannelData(0);for(let i=0;i<a.length;i++)a[i]=Math.random()*2-1}if(ac.state!=='running')ac.resume().catch(()=>{})}catch{enabled=false;$('#sound').setAttribute('aria-pressed','false')}}
 // 有些 iOS 版本到 touchend 才授予声音权限；不自动播放，也不重复发声。
 stage.addEventListener('touchend',()=>{if(enabled&&ac&&ac.state!=='running')unlock()},{passive:true});
-function note(f,end,d,v,delay=0,q=0){if(!ac||!enabled||document.hidden)return;let t=ac.currentTime+delay,e=ac.createGain(),s,a;
+function note(f,end,d,v,delay=0,q=0,attack=.002){if(!ac||!enabled||document.hidden)return;let t=ac.currentTime+delay,e=ac.createGain(),s,a;
  if(q){s=ac.createBufferSource();s.buffer=noise;a=ac.createBiquadFilter();a.type='bandpass';a.Q.value=q;s.connect(a)}else s=a=ac.createOscillator();
- a.frequency.setValueAtTime(f,t);a.frequency.exponentialRampToValueAtTime(end,t+d);a.connect(e);e.connect(bus);e.gain.setValueAtTime(.0001,t);e.gain.exponentialRampToValueAtTime(v,t+.002);e.gain.exponentialRampToValueAtTime(.0001,t+d);if(q)s.start(t,Math.random()*.1);else s.start(t);s.stop(t+d+.005);voices++
+ a.frequency.setValueAtTime(f,t);a.frequency.exponentialRampToValueAtTime(end,t+d);a.connect(e);e.connect(q?texture:bus);e.gain.setValueAtTime(.0001,t);if(q)e.gain.linearRampToValueAtTime(v,t+attack);else e.gain.exponentialRampToValueAtTime(v,t+attack);e.gain.exponentialRampToValueAtTime(.0001,t+d);if(q)s.start(t,Math.random()*.1);else s.start(t);s.stop(t+d+.005);voices++
 }
-function crisp(big=false){if(!ac||ac.currentTime-lastCrack<.036)return;lastCrack=ac.currentTime;let k=spec.pitch*(.85+Math.random()*.33);note(600*k,108,.077,.18);note(3200*k,800,.095,.46,0,.8);
- for(let j=0;j<(big?8:4);j++){let t=.012+j*.012*Math.random(),f=k*(1800+Math.random()*6000);note(f,f*.68,.016+Math.random()*.033,.28/(1+j*.19),t,1.1)}
+// 第一层是糖衣绷裂，第二层是零星的小裂缝；不再用低频正弦下滑模拟敲击。
+function crisp(big=false){
+ if(!ac||!enabled)return;
+ const gap=ac.currentTime-lastCrack;if(gap<.058)return;lastCrack=ac.currentTime;
+ const k=(.6+.4*spec.pitch)*(.9+Math.random()*.2),v=gap<.135?.56:1;
+ note(2460*k,1560*k,.085,.42*v,0,1.18,.0015);
+ note(1350*k,970*k,.112,.22*v,.005,1.55,.005);
+ let t=.006;
+ for(let j=0;j<(big?6:3);j++){
+  t+=.004+Math.random()*.012;
+  const f=k*(1850+Math.random()*2250);
+  note(f,f*.86,.026+Math.random()*.035,.26*v/(1+.22*j),t,1.65,.001)
+ }
 }
-function rub(force=false){if(!ac||(!force&&ac.currentTime-lastRub<.12))return;lastRub=ac.currentTime;let f=(170+Math.random()*108)*spec.pitch;note(f,f*.31,.19,.19);note(930,225,.22,.2,.01,1.1);note(f*1.36,110,.11,.07,.04)}
-function tick(){if(!ac||ac.currentTime-lastDrop<.068)return;lastDrop=ac.currentTime;note(1190+Math.random()*610,620,.05,.026);note(6400,2900,.055,.068,0,1)}
+// 揉捏用淡入淡出的摩擦声，不以固定节拍反复敲同一颗鼓点。
+function rub(force=false){
+ if(!ac||!enabled||ac.currentTime-lastRub<(force?.065:.142))return;
+ lastRub=ac.currentTime;const f=950+Math.random()*380,v=ac.currentTime-lastCrack<.09?.45:1;
+ note(f,f*.78,.255,.144*v,0,1.4,force?.012:.044);
+ note(f*1.52,f*1.12,.195,.073*v,.018,1.25,.032)
+}
+function springSound(){
+ const f=960+Math.random()*220;
+ note(f,f*1.62,.135,.123,0,2.5,.015);
+ note(1720,1450,.145,.053,.018,1.7,.019)
+}
+function tick(){if(!ac||ac.currentTime-lastDrop<.11)return;lastDrop=ac.currentTime;note(2760+Math.random()*700,2180,.055,.085,0,1.9)}
 function bells(notes){notes.forEach((a,i)=>{note(a,a,.62,.09,.13*i);note(2.008*a,2*a,.34,.025,.13*i)})}
 if(!window.AudioContext&&!window.webkitAudioContext){enabled=false;$('#sound').setAttribute('aria-pressed','false')}
 $('#sound').onclick=e=>{if(!window.AudioContext&&!window.webkitAudioContext){say('此浏览器不支持声音');return}enabled=!enabled;unlock();if(bus)bus.gain.setTargetAtTime(enabled?.65:0,ac.currentTime,.009);e.currentTarget.setAttribute('aria-pressed',String(enabled));if(enabled)bells([880]);say(enabled?'已开启声音':'已静音',950)};
@@ -396,7 +422,7 @@ stage.onpointermove=e=>{let h=hands.find(a=>a.active&&a.id===e.pointerId);if(!h)
   pull(h,x,y);h.x=x;h.y=y;
  }else for(let j=1;j<=steps;j++){h.x=mix(a,x,j/steps);h.y=mix(b,y,j/steps);crack(h)}
  if(d>2&&(h.dough||onToy(x,y)))rub()};
-function release(h){if(!h.active)return;h.active=false;startBounce(h);h.v=-1;if(h.age>.19){note(130,495,.14,.14);note(310,153,.085,.07,.037)}}
+function release(h){if(!h.active)return;h.active=false;startBounce(h);h.v=-1;if(h.age>.19)springSound()}
 for(let evt of ['pointerup','pointercancel','lostpointercapture'])stage.addEventListener(evt,e=>hands.filter(h=>h.id===e.pointerId).forEach(release));
 window.addEventListener('blur',()=>hands.forEach(release));document.addEventListener('visibilitychange',()=>{hands.forEach(release);if(document.hidden&&ac)ac.suspend().catch(()=>{});lastTime=0;refresh=true});
 function change(k){const redraw=!shell||k!==index;index=k;spec=treats[k];round++;hands=[];chips=[];broken=bounces=0;party=false;dirty=true;
