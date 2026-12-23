@@ -296,7 +296,8 @@ function rasterDough(){
 }
 
 // 每次敲击是独立的噪声簇；壳厚决定音高和衰减。没有录音文件或自动播放。
-let ac,bus,texture,noise,enabled=true,lastCrack=-10,lastRub=-10,lastDrop=-10,voices=0;
+let ac,bus,texture,noise,enabled=true,lastCrack=-10,lastDrop=-10,voices=0;
+let friction=null,grain=null;
 function unlock(){if(!enabled)return;try{if(!ac){let AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;ac=new AC();bus=ac.createGain();bus.gain.value=.65;let comp=ac.createDynamicsCompressor();bus.connect(comp);comp.connect(ac.destination);
  // 单独处理触感声，削掉手机扬声器上闷响和过尖的高频，不改变节日铃声。
  texture=ac.createBiquadFilter();texture.type='highpass';texture.frequency.value=560;texture.Q.value=.62;
@@ -322,22 +323,49 @@ function crisp(big=false){
   note(f,f*.86,.026+Math.random()*.035,.26*v/(1+.22*j),t,1.65,.001)
  }
 }
-// 揉捏用淡入淡出的摩擦声，不以固定节拍反复敲同一颗鼓点。
-function rub(force=false){
- if(!ac||!enabled||ac.currentTime-lastRub<(force?.065:.142))return;
- lastRub=ac.currentTime;const f=950+Math.random()*380,v=ac.currentTime-lastCrack<.09?.45:1;
- note(f,f*.78,.255,.144*v,0,1.4,force?.012:.044);
- note(f*1.52,f*1.12,.195,.073*v,.018,1.25,.032)
+// 揉面团是一条连续声流，双指共用。噪声经过两个柔和共振带，跟随手速和压力变化。
+function beginRub(){
+ if(!grain){
+  grain=ac.createBuffer(1,Math.ceil(ac.sampleRate*2.7),ac.sampleRate);
+  const a=grain.getChannelData(0);let smooth=0;
+  for(let i=0;i<a.length;i++){const w=Math.random()*2-1;smooth+=.18*(w-smooth);a[i]=.32*w+.68*smooth}
+ }
+ const source=ac.createBufferSource(),volume=ac.createGain(),body=ac.createBiquadFilter(),air=ac.createBiquadFilter(),mixAir=ac.createGain();
+ source.buffer=grain;source.loop=true;volume.gain.value=0;mixAir.gain.value=.32;
+ body.type=air.type='bandpass';body.Q.value=1.75;air.Q.value=1.05;
+ body.frequency.value=810;air.frequency.value=1550;
+ source.connect(body);source.connect(air);body.connect(volume);air.connect(mixAir);mixAir.connect(volume);volume.connect(texture);
+ source.start(0,Math.random()*2);voices++;
+ friction={source,body,air,volume};
 }
-function springSound(){
- const f=960+Math.random()*220;
- note(f,f*1.62,.135,.123,0,2.5,.015);
- note(1720,1450,.145,.053,.018,1.7,.019)
+function stopRub(){
+ if(!friction)return;
+ const {source,volume}=friction,t=ac.currentTime;friction=null;
+ volume.gain.setTargetAtTime(0,t,.035);source.stop(t+.23);
+ source.onended=()=>{source.disconnect();volume.disconnect()}
+}
+function updateRub(){
+ if(!ac||!enabled||document.hidden){stopRub();return}
+ let strength=0,speed=0,depth=0,tilt=0;
+ for(const h of hands){
+  if(!h.active||(!h.dough&&!onToy(h.x,h.y)))continue;
+  if(!h.dough&&h.age<.105&&h.travel<9)continue;
+  const moving=clamp(Math.hypot(h.dx,h.dy)/46),pressing=clamp(h.z),fade=clamp((h.age-spec.delay*.85)/.48);
+  const level=(.045+.12*pressing)*(1-fade)+.29*moving;
+  if(level>strength){strength=level;speed=moving;depth=pressing;tilt=h.dy/48}
+ }
+ if(!strength&&!friction)return;
+ if(!friction)beginRub();
+ const {volume,body,air}=friction,t=ac.currentTime;
+ const tone=(.86+.14*spec.pitch)*(995-270*depth+405*speed+125*tilt);
+ body.frequency.setTargetAtTime(tone,t,.065);air.frequency.setTargetAtTime(1490+780*speed,t,.09);
+ volume.gain.setTargetAtTime(strength,t,strength>.08?.048:.085);
+ if(!hands.some(h=>h.active))stopRub()
 }
 function tick(){if(!ac||ac.currentTime-lastDrop<.11)return;lastDrop=ac.currentTime;note(2760+Math.random()*700,2180,.055,.085,0,1.9)}
 function bells(notes){notes.forEach((a,i)=>{note(a,a,.62,.09,.13*i);note(2.008*a,2*a,.34,.025,.13*i)})}
 if(!window.AudioContext&&!window.webkitAudioContext){enabled=false;$('#sound').setAttribute('aria-pressed','false')}
-$('#sound').onclick=e=>{if(!window.AudioContext&&!window.webkitAudioContext){say('此浏览器不支持声音');return}enabled=!enabled;unlock();if(bus)bus.gain.setTargetAtTime(enabled?.65:0,ac.currentTime,.009);e.currentTarget.setAttribute('aria-pressed',String(enabled));if(enabled)bells([880]);say(enabled?'已开启声音':'已静音',950)};
+$('#sound').onclick=e=>{if(!window.AudioContext&&!window.webkitAudioContext){say('此浏览器不支持声音');return}enabled=!enabled;if(!enabled)stopRub();unlock();if(bus)bus.gain.setTargetAtTime(enabled?.65:0,ac.currentTime,.009);e.currentTarget.setAttribute('aria-pressed',String(enabled));if(enabled)bells([880]);say(enabled?'已开启声音':'已静音',950)};
 
 const treats=[
  {label:'草莓流心 · 轻脆',color:'#fff2db',edge:'#d79d90',jam:'#ff7691',soft:.96,pitch:1,speed:17,cell:27,delay:.93},
@@ -375,23 +403,23 @@ function composite(){c=art;c.clearRect(0,0,500,500);c.drawImage(shell,0,0,500,50
 function fragmentAt(x,y,type,color,r,poly,dx=0){const side=Math.sign(x-250)||1;let piece={x,y,type,color,r,vx:clamp(dx,-140,140)+side*(40+rand()*82)+(rand()-.5)*150,vy:-70-rand()*(type===2?470:234),rot:rand()*tau,spin:rand()*13-6.5,age:0,life:type===2?2.7:2.4+rand()*2.5,ground:448+rand()*28,hit:0,poly,thick:1+rand()*4};chips.push(piece);if(chips.length>145)chips.shift()}
 function chip(s,h){s.state=2;broken++;let vx=h.dx*4;
  const at=sourceAt(h.x,h.y),x=s.x+clamp(h.x-at.x,-90,90),y=s.y+clamp(h.y-at.y,-90,90);
- fragmentAt(x,y,0,s.color,spec.cell*.44,s.poly,vx);for(let j=0;j<3;j++)fragmentAt(x,y,j===2?1:3,j===2?spec.jam:s.color,rand()*4+2,null,vx)}
+ fragmentAt(x,y,0,s.color,spec.cell*.44,s.poly,vx);chips[chips.length-1].softDrop=h.dough||h.travel>0||h.age>0;for(let j=0;j<3;j++)fragmentAt(x,y,j===2?1:3,j===2?spec.jam:s.color,rand()*4+2,null,vx)}
 function celebrate(){party=true;for(let j=0;j<58;j++)fragmentAt(250+(rand()-.5)*310,269+rand()*101,2,['#ffce41','#fff9d4','#ff4966','#86ffe1'][j%4],4+rand()*7);bells([659,784,988,1175,1568]);say(['今年的甜，分你一半！','叮！捏到一颗好运星','雪落啦，许个愿吧'][index],3200);hint.textContent='拖动夹心捏造型　·　轻弹后定型'}
-function crack(h,initial=false,probeX=h.x,probeY=h.y){if(broken===cells.length){if(initial)rub(true);return}let {x,y}=sourceAt(probeX,probeY);if(!opaque(x,y))return;let near=Infinity,chosen=null,n=0;
+function crack(h,initial=false,probeX=h.x,probeY=h.y){if(broken===cells.length)return;let {x,y}=sourceAt(probeX,probeY);if(!opaque(x,y))return;let near=Infinity,chosen=null,n=0;
  const deep=clamp((h.age-.10)/spec.delay),r=(initial?6:11)+deep*(h.travel>14?44:78)+(h.travel>14?22:0),outer=r+spec.cell*1.25;
  for(let s of cells){let d2=(s.x-x)**2+(s.y-y)**2;if(d2>outer*outer)continue;
  if(d2<near){chosen=s;near=d2}
  if(s.state===2)continue;let d=Math.sqrt(d2)+s.tough*spec.cell*.48;
  if(d<r){chip(s,h);n++}else if(!s.state&&d<outer){s.state=1;dirty=true}}
  if(initial&&chosen&&chosen.state<2){chip(chosen,h);n++}
- if(n){dirty=true;crisp(n>1)}else if(initial)rub(true);
+ if(n){dirty=true;if(initial&&!h.dough)crisp(n>1)}
  if(!party&&broken>=cells.length*.5)celebrate();
  if(party&&broken>cells.length*.91){if(broken<cells.length){for(let s of cells)if(s.state!==2)chip(s,h);dirty=true}hint.textContent='拉一拉，捏成怪模样　·　轻弹定型'}
 }
 function animateChips(dt){c=ctx;c.clearRect(0,0,500,500);
  for(let p of chips){p.age+=dt;if(p.age>p.life)continue;
  if(p.hit<3){p.x+=dt*p.vx;p.y+=dt*p.vy;p.vy+=dt*(p.type===2?538:995);p.rot+=p.spin*dt;
- if(p.y>p.ground&&p.vy>0){p.y=p.ground;if(p.x<30||p.x>470||p.type===2){p.life=p.age;continue}p.vy*=-.28-rand()*.12;p.vx*=.58;p.spin*=.55;if(!p.hit&&!p.type){tick();bounces++}p.hit++}}
+ if(p.y>p.ground&&p.vy>0){p.y=p.ground;if(p.x<30||p.x>470||p.type===2){p.life=p.age;continue}p.vy*=-.28-rand()*.12;p.vx*=.58;p.spin*=.55;if(!p.hit&&!p.type){if(!p.softDrop&&!hands.some(h=>h.active))tick();bounces++}p.hit++}}
  c.globalAlpha=clamp((p.life-p.age)*2.6);let {x,y,type,r,color}=p;if(y>393&&type!==2)oval(x,p.ground+3,r*.94,r*.31,'#6326233b');
  local(x,y,p.rot,()=>{if(type===0){let path=new Path2D();for(let [a,b] of p.poly)path.lineTo(a*.84,b*.82);path.closePath();c.scale(1,.23+.77*Math.abs(Math.cos(p.rot)));c.translate(0,p.thick);fill(path,spec.edge,'#8244307a',1.3);c.translate(0,-p.thick);fill(path,color,'#fff8e9b0',1.3)}
  else if(type===1)bead(0,0,r,color);else if(type===2)star(0,0,r,5,color);else line(`M${-r} ${r}L0 ${-r}L${r} 1Z`,null,0,color)})}
@@ -421,11 +449,11 @@ stage.onpointermove=e=>{let h=hands.find(a=>a.active&&a.id===e.pointerId);if(!h)
   }
   pull(h,x,y);h.x=x;h.y=y;
  }else for(let j=1;j<=steps;j++){h.x=mix(a,x,j/steps);h.y=mix(b,y,j/steps);crack(h)}
- if(d>2&&(h.dough||onToy(x,y)))rub()};
-function release(h){if(!h.active)return;h.active=false;startBounce(h);h.v=-1;if(h.age>.19)springSound()}
+};
+function release(h){if(!h.active)return;h.active=false;startBounce(h);h.v=-1;if(!hands.some(a=>a.active))stopRub()}
 for(let evt of ['pointerup','pointercancel','lostpointercapture'])stage.addEventListener(evt,e=>hands.filter(h=>h.id===e.pointerId).forEach(release));
 window.addEventListener('blur',()=>hands.forEach(release));document.addEventListener('visibilitychange',()=>{hands.forEach(release);if(document.hidden&&ac)ac.suspend().catch(()=>{});lastTime=0;refresh=true});
-function change(k){const redraw=!shell||k!==index;index=k;spec=treats[k];round++;hands=[];chips=[];broken=bounces=0;party=false;dirty=true;
+function change(k){stopRub();const redraw=!shell||k!==index;index=k;spec=treats[k];round++;hands=[];chips=[];broken=bounces=0;party=false;dirty=true;
  if(redraw){
   // iOS 对画布总内存有上限。重置复用贴图，换口味时主动释放旧画布。
   for(let t of [shell,inside,innerMasked])if(t)t.width=t.height=1;
@@ -438,10 +466,11 @@ function change(k){const redraw=!shell||k!==index;index=k;spec=treats[k];round++
 function frame(ms){requestAnimationFrame(frame);let dt=lastTime?clamp((ms-lastTime)/1000,.001,.05):.016;lastTime=ms;
  if(ms-weatherAt>55||!weatherAt){if(!lowMotion||!weatherAt)snowing(ms/1000);weatherAt=ms}
  let active=hands.length||chips.length;
- for(let h of hands){if(h.active){h.age+=dt;crack(h);press(h);if(h.age>.2&&h.age<spec.delay+.26)rub()}else rebound(h,dt);
+ for(let h of hands){if(h.active){h.age+=dt;crack(h);press(h)}else rebound(h,dt);
  let target=(h.active&&(h.dough||onToy(h.x,h.y))) ? .34+clamp(h.age/spec.delay)*.66 : 0,omega=spec.speed;
  let n=Math.ceil(dt/.009);for(let i=0;i<n;i++){h.v+=((target-h.z)*omega*omega-h.v*omega*(h.active?1.61:h.bounce?.82:1.08))*dt/n;h.z+=h.v*dt/n}
  h.dx*=Math.exp(-dt*5);h.dy*=Math.exp(-dt*5)}
+ if(hands.length||friction)updateRub();
  hands=hands.filter(h=>h.active||h.bounce||Math.abs(h.z)>.002||Math.abs(h.v)>.04);
  if(dirty)composite();if(refresh||hands.length||wasActive){render(hands);refresh=false}
  if(active||wasActive){animateChips(dt);for(let h of hands)ooze(h)}wasActive=!!hands.length;
